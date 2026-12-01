@@ -52,6 +52,7 @@ python3 -m py_compile reservation.py telegram_notifier.py
 | `--profile` | Chrome 로그인 정보 폴더 (기본: 9333 → `chromeCookie`, 그 외 → `chromeCookie_<포트>`) |
 | `--dates` | 예약할 날짜, 쉼표 구분 |
 | `--courts` | 코트 id, 쉼표 구분 |
+| `--time` | 시도할 시간대 `시작-끝`, 쉼표 구분, 앞에서부터 순서대로 (예: `19-21,18-20`). 주면 **이 시간대만** 시도하고 `RANGE_START`~`RANGE_END` 의 나머지 시간대는 건너뜀. 길이는 `SLOT_HOURS` 와 같아야 함 |
 
 터미널 두 개에서 나눠 돌릴 때는 **포트와 날짜(또는 코트)를 반드시 다르게** 준다. 같은 포트로 두 개를 띄우면 같은 Chrome 탭을 같이 조작해서 서로 방해한다.
 
@@ -59,7 +60,7 @@ python3 -m py_compile reservation.py telegram_notifier.py
 # 터미널 1
 python3 reservation.py --port 9333 --dates 2026-11-07,2026-11-14,2026-11-15
 # 터미널 2
-python3 reservation.py --port 9223 --dates 2026-11-22,2026-11-29
+python3 reservation.py --port 9223 --dates 2026-11-22,2026-11-29 --time 19-21,18-20
 ```
 
 - 포트가 다르면 Chrome 창과 로그인 정보 폴더도 따로 생긴다. 새 포트로 처음 실행하면 그 Chrome 창에서 네이버 로그인을 한 번 해 둔다.

@@ -7,3 +7,4 @@ resources
 # 로컬 설정 - 저장소에는 빈 템플릿만 있고 로컬 값은 skip-worktree 로 커밋 제외
 telegram_config.py
 __pycache__/
+logs/

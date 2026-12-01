@@ -14,6 +14,7 @@ import os
 import sys
 import shutil
 import argparse
+import re
 from telegram_notifier import send_telegram
 
 IS_WINDOWS = sys.platform.startswith('win')
@@ -30,25 +31,27 @@ if IS_WINDOWS:
 # 예약 사이트 열기
 # 내곡 217811
 # 양재 210031
-BIZ_URL = 'https://m.booking.naver.com/booking/10/bizes/217811/items'
+BIZ_URL = 'https://m.booking.naver.com/booking/10/bizes/210031/items'
 # 예약할 날짜 - 앞에서부터 순서대로 시도
 DATES = [
-    '2026-12-03',
-    '2026-12-22',
-    '2026-12-29',
-    '2026-12-31',
-    '2026-12-09',
-    '2026-12-23',
-    '2026-12-10',
-    '2026-12-17',
+    '2027-01-05',
+    '2027-01-19',
+    '2027-01-26',
+    '2027-01-07',
+    '2027-01-21',
+    '2027-01-28',
 ]
 # 코트(item id, BIZ_URL 뒤에 붙는 값) - 날짜마다 앞에서부터 시도하고, 한 코트라도 성공하면 다음 날짜로
 COURTS = [
-    '8175116',
-    '8175163',
-    '8175126',
-    '8175151',
-    '8175189',
+    '8246662',
+    '8155826',
+    '8246691',
+    '8246701',
+    '8246709',
+    '8246655',
+    '8246640',
+    '8246626',
+    '8246605',
 ]
 
 # 우선순위 희망 시간대 (시작시, 끝시) - 이 슬롯들을 먼저 시도하고, 없으면 나머지 시간대 순차 탐색
@@ -85,16 +88,26 @@ CHROME_PORT = 9333
 CHROME_PROFILE = None  # None 이면 기본 포트(CHROME_PORT) → chromeCookie, --port 로 바꾼 포트 → chromeCookie_<포트>
 # ===============================================
 
+# --time 으로 시간대를 주면 그 시간대만 시도 (False 면 PREFERRED_SLOTS 다음에 RANGE 범위의 나머지도 시도)
+SLOTS_ONLY = False
+
+def parse_slot(text):
+    """'19-21' → (19, 21). 형식이 틀리면 원래 문자열을 그대로 돌려줘서 validate_config 가 오류로 알려주게 한다."""
+    m = re.fullmatch(r'(\d{1,2})\s*[-~]\s*(\d{1,2})', text)
+    return (int(m.group(1)), int(m.group(2))) if m else text
+
 def apply_args():
     """실행 옵션으로 위 설정 일부를 덮어쓴다. 옵션을 안 주면 위 설정값 그대로.
-    예) python3 reservation.py --port 9223 --dates 2026-11-22,2026-11-29 --courts 8081115"""
-    global DATES, COURTS, CHROME_PORT, CHROME_PROFILE
+    예) python3 reservation.py --port 9223 --dates 2027-11-22,2027-11-29 --courts 8081115 --time 19-21,18-20"""
+    global DATES, COURTS, CHROME_PORT, CHROME_PROFILE, PREFERRED_SLOTS, SLOTS_ONLY
     default_port = CHROME_PORT
     parser = argparse.ArgumentParser(description='네이버 예약 자동화')
     parser.add_argument('--port', type=int, help=f'Chrome 디버깅 포트 (기본 {CHROME_PORT})')
     parser.add_argument('--profile', help='Chrome 로그인 정보 폴더 이름/경로 (기본: 포트에 따라 자동)')
-    parser.add_argument('--dates', help='예약할 날짜, 쉼표로 구분 (예: 2026-11-07,2026-11-14)')
+    parser.add_argument('--dates', help='예약할 날짜, 쉼표로 구분 (예: 2027-11-07,2027-11-14)')
     parser.add_argument('--courts', help='코트 id, 쉼표로 구분 (예: 8081115,8081105)')
+    parser.add_argument('--time', help='시도할 시간대 시작-끝, 쉼표로 구분, 앞에서부터 순서대로 (예: 19-21,18-20). '
+                                        '주면 이 시간대만 시도하고 RANGE 범위의 나머지 시간대는 시도하지 않음')
     args = parser.parse_args()
     split = lambda v: [x.strip() for x in v.split(',') if x.strip()]
     if args.port is not None:
@@ -105,6 +118,9 @@ def apply_args():
         DATES = split(args.dates)
     if args.courts:
         COURTS = split(args.courts)
+    if args.time:
+        PREFERRED_SLOTS = [parse_slot(x) for x in split(args.time)]
+        SLOTS_ONLY = True
     if not CHROME_PROFILE:
         CHROME_PROFILE = 'chromeCookie' if CHROME_PORT == default_port else f'chromeCookie_{CHROME_PORT}'
 
@@ -131,7 +147,7 @@ def validate_config():
             errors.append(f"COURTS 형식 오류: {c!r} (숫자 id, 쉼표 누락 확인)")
     for slot in PREFERRED_SLOTS:
         if not (isinstance(slot, tuple) and len(slot) == 2 and all(isinstance(h, int) for h in slot)):
-            errors.append(f"PREFERRED_SLOTS 형식 오류: {slot!r} ((시작시, 끝시) 형태)")
+            errors.append(f"시간대 형식 오류: {slot!r} (설정은 (19, 21), --time 은 19-21 형태)")
         elif slot[1] - slot[0] != SLOT_HOURS:
             errors.append(f"PREFERRED_SLOTS {slot} 가 SLOT_HOURS({SLOT_HOURS}시간)와 맞지 않습니다")
         elif not (0 <= slot[0] < slot[1] <= 24):
@@ -154,7 +170,50 @@ def validate_config():
     print(f"  Chrome 포트 {CHROME_PORT}, 프로필 {CHROME_PROFILE}")
     print(f"  날짜: {', '.join(DATES)}")
     print(f"  코트: {', '.join(COURTS)}")
+    slot_text = ', '.join(f'{a}~{b}시' for a, b in PREFERRED_SLOTS)
+    print(f"  시간대: {slot_text}" + ("" if SLOTS_ONLY else f" → 이후 {RANGE_START}~{RANGE_END}시 시작 나머지 시간대"))
 
+class _TeeLog:
+    """콘솔 출력을 그대로 보여주면서 로그 파일에도 남긴다. 매초 찍히는 대기 줄은 파일에서 뺀다."""
+    _SKIP = re.compile(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+\+09:00|현재 시간: .* 대기 중\.\.\.)$')
+
+    def __init__(self, stream, file):
+        self.stream = stream
+        self.file = file
+        self.buf = ''
+
+    def write(self, text):
+        self.stream.write(text)
+        self.buf += text
+        while '\n' in self.buf:
+            line, self.buf = self.buf.split('\n', 1)
+            if not self._SKIP.match(line):
+                stamp = datetime.now().strftime('%H:%M:%S.%f')[:-3]
+                self.file.write(f'[{stamp}] {line}\n')
+                self.file.flush()
+        return len(text)
+
+    def flush(self):
+        self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+def start_file_log():
+    """logs/ 폴더에 실행마다 로그 파일을 남긴다 (gitignore 대상)."""
+    try:
+        log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs')
+        os.makedirs(log_dir, exist_ok=True)
+        path = os.path.join(log_dir, f"reservation_{datetime.now():%Y%m%d_%H%M%S}_port{CHROME_PORT}.log")
+        f = open(path, 'a', encoding='utf-8')
+    except Exception as e:
+        print(f"로그 파일 생성 실패({type(e).__name__}) - 콘솔에만 출력")
+        return
+    sys.stdout = _TeeLog(sys.stdout, f)
+    sys.stderr = _TeeLog(sys.stderr, f)  # 오류(Traceback)도 파일에 남김
+    print(f"로그 파일: {path}")
+
+start_file_log()
 validate_config()
  
 # 실행파일 경로로 크롬 실행 (이미 실행 중이면 건너뜀)
@@ -461,6 +520,47 @@ def time_button_xpath(base_xpath, hour):
     cond = ' or '.join(f"@aria-label='{label}'" for label in sorted(labels))
     return f'{base_xpath}/li/button[{cond}]'
 
+def slot_li_class(xpath):
+    """시간 버튼을 감싼 li 의 class. 못 찾으면 ''."""
+    try:
+        return driver.find_element(By.XPATH, xpath).find_element(By.XPATH, "./ancestor::li").get_attribute("class") or ""
+    except Exception:
+        return ""
+
+def is_slot_selected(xpath):
+    # 선택되면 li 에 'HorizontalRangeSlotPicker__selected__xxxx' 가 붙는다 ('unselectable' 과 구분하려고 '__selected')
+    return '__selected' in slot_li_class(xpath)
+
+def wait_all_selected(xpaths, timeout=1.0):
+    end = time.time() + timeout
+    while True:
+        if all(is_slot_selected(xp) for xp in xpaths):
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.1)
+
+def ensure_all_selected(xpaths, slot):
+    """원하는 시간이 전부 선택됐는지 확인. 일부만 선택됐으면 빠진 시간을 한 번 더 눌러 보고,
+    그래도 안 되면 SlotTaken 으로 이 시간대를 건너뛰게 한다 (1시간만 예약되는 것 방지)."""
+    if wait_all_selected(xpaths):
+        return
+    missing = [xp for xp in xpaths if not is_slot_selected(xp)]
+    if any('disabled' in slot_li_class(xp) for xp in missing):
+        e = SlotTaken(f"{slot[0]}시~{slot[1]}시 중 일부 시간이 그새 마감되어 선택되지 않음")
+        e.slot = slot
+        raise e
+    print(f"{slot[0]}시~{slot[1]}시 일부만 선택됨 - 빠진 시간 다시 클릭")
+    for xp in missing:
+        try:
+            click_button(xp)
+        except Exception:
+            pass
+    if not wait_all_selected(xpaths):
+        e = SlotTaken(f"{slot[0]}시~{slot[1]}시 전체 선택 실패 (일부만 선택됨)")
+        e.slot = slot
+        raise e
+
 def do_reservation(skip_slots=()):
     """시간 선택 → 다음 → 동의하고 결제하기 클릭까지 수행. 성공 시 (시작시, 끝시, 결제화면 URL) 반환, 실패 시 False."""
     # 절대 경로(div[2]/div[3]) 대신 class 기반으로 탐색해 레이아웃 변동에 견고하게 대응
@@ -480,7 +580,7 @@ def do_reservation(skip_slots=()):
         if not set(range(h, h + SLOT_HOURS)) & EXCLUDE_HOURS
     ]
     preferred_set = set(PREFERRED_SLOTS)
-    remaining = [s for s in all_slots if s not in preferred_set]
+    remaining = [] if SLOTS_ONLY else [s for s in all_slots if s not in preferred_set]
     slots_to_try = [s for s in list(PREFERRED_SLOTS) + remaining if s not in skip_slots]
 
     selected_xpaths = None
@@ -510,6 +610,9 @@ def do_reservation(skip_slots=()):
         print("희망 시간대 중 예약 가능한 슬롯이 없습니다.")
         return False
 
+    # 클릭했다고 선택된 게 아니다: 확인~클릭 사이에 다른 사람이 가져가서 disabled 가 되면
+    # 버튼 클릭이 조용히 무시되고, 1시간만 선택된 채로 '다음' 이 눌려 1시간만 예약된다.
+    ensure_all_selected(selected_xpaths, selected_slot)
     print("시간 버튼 클릭 완료")
     time.sleep(random.uniform(0.3, 0.6))
 
