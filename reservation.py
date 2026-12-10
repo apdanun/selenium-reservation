@@ -3,6 +3,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import NoAlertPresentException, UnexpectedAlertPresentException
 from datetime import datetime
@@ -31,27 +32,23 @@ if IS_WINDOWS:
 # 예약 사이트 열기
 # 내곡 217811
 # 양재 210031
-BIZ_URL = 'https://m.booking.naver.com/booking/10/bizes/210031/items'
+BIZ_URL = 'https://m.booking.naver.com/booking/10/bizes/217811/items'
 # 예약할 날짜 - 앞에서부터 순서대로 시도
 DATES = [
-    '2027-01-05',
-    '2027-01-19',
-    '2027-01-26',
-    '2027-01-07',
-    '2027-01-21',
+    '2027-01-12',
     '2027-01-28',
+    '2027-01-07',
+    '2027-01-13',
+    '2027-01-21',
 ]
 # 코트(item id, BIZ_URL 뒤에 붙는 값) - 날짜마다 앞에서부터 시도하고, 한 코트라도 성공하면 다음 날짜로
 COURTS = [
-    '8246662',
-    '8155826',
-    '8246691',
-    '8246701',
-    '8246709',
-    '8246655',
-    '8246640',
-    '8246626',
-    '8246605',
+    '8263103',
+    '8175163',
+    '8263128',
+    '8263134',
+    '8263149',
+    '8263143'
 ]
 
 # 우선순위 희망 시간대 (시작시, 끝시) - 이 슬롯들을 먼저 시도하고, 없으면 나머지 시간대 순차 탐색
@@ -540,8 +537,43 @@ def wait_all_selected(xpaths, timeout=1.0):
             return False
         time.sleep(0.1)
 
+# 버튼 위에서 다른 요소(슬라이더 화살표 등)에 가려지지 않은 지점을 버튼 가운데 기준 (dx, dy) 로 반환. 없으면 null
+_FIND_CLICK_POINT_JS = """
+const b = arguments[0], r = b.getBoundingClientRect();
+for (const fx of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9]) {
+  const x = r.left + r.width * fx, y = r.top + r.height / 2;
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+  const hit = document.elementFromPoint(x, y);
+  if (hit && (hit === b || b.contains(hit))) return [Math.round(x - (r.left + r.width / 2)), 0];
+}
+return null;
+"""
+
+def click_slot(xpath):
+    """시간 버튼을 화면 가운데로 옮긴 뒤 클릭.
+    시간 목록은 가로로 넘기는 슬라이더라, 화면 가장자리에 걸친 버튼(저녁 시간대 등)을 바로 클릭하면
+    첫 클릭이 목록을 넘기는 데만 쓰이고 선택은 안 된다. 그러면 두 번째 시간만 1시간짜리로 선택된다."""
+    btn = WebDriverWait(driver, 1).until(EC.presence_of_element_located((By.XPATH, xpath)))
+    driver.execute_script("arguments[0].scrollIntoView({block:'center', inline:'center'});", btn)
+    time.sleep(0.15)
+    # 맨 끝 시간(오후 9시 등)은 가운데로 못 와서 '다음' 화살표 밑에 남는다 → 버튼에서 가려지지 않은 지점을 찾아 그곳을 클릭
+    offset = driver.execute_script(_FIND_CLICK_POINT_JS, btn)
+    if offset is None:
+        click_button(xpath)  # 가려지지 않은 지점을 못 찾으면 기존 방식
+    else:
+        ActionChains(driver).move_to_element_with_offset(btn, offset[0], offset[1]).click().perform()
+
+def select_slot_buttons(xpaths):
+    """시작 시간부터 차례로 클릭 (범위 선택: 첫 클릭 = 시작, 다음 클릭 = 범위 확장).
+    시작 시간이 선택되지 않았는데 다음 시간을 누르면 그 시간만 따로 선택되므로, 먼저 시작 선택을 확인한다."""
+    for i, xp in enumerate(xpaths):
+        click_slot(xp)
+        if i == 0 and not wait_all_selected([xp], timeout=0.5):
+            click_slot(xp)  # 첫 클릭이 씹혔으면 한 번 더
+            wait_all_selected([xp], timeout=0.5)
+
 def ensure_all_selected(xpaths, slot):
-    """원하는 시간이 전부 선택됐는지 확인. 일부만 선택됐으면 빠진 시간을 한 번 더 눌러 보고,
+    """원하는 시간이 전부 선택됐는지 확인. 일부만 선택됐으면 처음부터 다시 한 번 선택해 보고,
     그래도 안 되면 SlotTaken 으로 이 시간대를 건너뛰게 한다 (1시간만 예약되는 것 방지)."""
     if wait_all_selected(xpaths):
         return
@@ -550,12 +582,11 @@ def ensure_all_selected(xpaths, slot):
         e = SlotTaken(f"{slot[0]}시~{slot[1]}시 중 일부 시간이 그새 마감되어 선택되지 않음")
         e.slot = slot
         raise e
-    print(f"{slot[0]}시~{slot[1]}시 일부만 선택됨 - 빠진 시간 다시 클릭")
-    for xp in missing:
-        try:
-            click_button(xp)
-        except Exception:
-            pass
+    print(f"{slot[0]}시~{slot[1]}시 일부만 선택됨 - 처음부터 다시 선택")
+    try:
+        select_slot_buttons(xpaths)  # 시작 시간을 다시 누르면 새 선택으로 시작된다
+    except Exception:
+        pass
     if not wait_all_selected(xpaths):
         e = SlotTaken(f"{slot[0]}시~{slot[1]}시 전체 선택 실패 (일부만 선택됨)")
         e.slot = slot
@@ -604,14 +635,13 @@ def do_reservation(skip_slots=()):
             print(f"{start_hour}시~{end_hour}시 불가")
 
     if selected_xpaths:
-        for xp in selected_xpaths:
-            click_button(xp)
+        select_slot_buttons(selected_xpaths)
     else:
         print("희망 시간대 중 예약 가능한 슬롯이 없습니다.")
         return False
 
-    # 클릭했다고 선택된 게 아니다: 확인~클릭 사이에 다른 사람이 가져가서 disabled 가 되면
-    # 버튼 클릭이 조용히 무시되고, 1시간만 선택된 채로 '다음' 이 눌려 1시간만 예약된다.
+    # 클릭했다고 선택된 게 아니다: 첫 클릭이 슬라이더 이동에 쓰이거나, 그새 다른 사람이 가져가 disabled 가 되면
+    # 클릭이 조용히 무시되고 1시간만 선택된 채로 '다음' 이 눌려 1시간만 예약된다.
     ensure_all_selected(selected_xpaths, selected_slot)
     print("시간 버튼 클릭 완료")
     time.sleep(random.uniform(0.3, 0.6))
@@ -669,6 +699,21 @@ def do_reservation(skip_slots=()):
     print(f"결제 화면 URL: {payment_url}")
     return selected_slot + (payment_url,)
 
+# 결제 화면이 열려 있는(또는 열렸을 수 있는) 탭/창. 다음 예약 시도에서 절대 재사용하지 않는다.
+PROTECTED_HANDLES = set()
+
+def protect_current_tab():
+    try:
+        PROTECTED_HANDLES.add(driver.current_window_handle)
+    except Exception:
+        pass
+
+def current_tab_reusable():
+    try:
+        return driver.current_window_handle not in PROTECTED_HANDLES
+    except Exception:
+        return False
+
 class PaymentNotReached(Exception):
     """동의하고 결제하기를 눌렀지만 결제 화면으로 넘어가지 못함."""
     def __init__(self, slot):
@@ -686,11 +731,14 @@ def wait_payment_url(agree_url, handles_before, wait=10):
         new_handles = set(driver.window_handles) - handles_before
         if new_handles:
             # 결제가 새 창으로 열린 경우: 새 창의 URL 을 읽고 원래 탭으로 복귀
-            driver.switch_to.window(new_handles.pop())
+            payment_handle = new_handles.pop()
+            PROTECTED_HANDLES.add(payment_handle)
+            driver.switch_to.window(payment_handle)
             WebDriverWait(driver, wait).until(lambda d: d.current_url not in ("", "about:blank"))
             url = driver.current_url
             driver.switch_to.window(origin_handle)
             return url
+        PROTECTED_HANDLES.add(origin_handle)  # 같은 탭에서 결제 화면으로 이동한 경우
         return driver.current_url
     except SlotTaken:
         raise
@@ -738,15 +786,13 @@ def run_reservations():
                 try:
                     if first_attempt:
                         first_attempt = False
-                    elif reuse_current_tab or attempt:
-                        driver.get(url)
-                        WebDriverWait(driver, 10).until(
-                            lambda d: d.execute_script("return document.readyState") == "complete"
-                        )
                     else:
-                        driver.execute_script(f"window.open('{url}', '_blank');")
-                        driver.switch_to.window(driver.window_handles[-1])
-                        time.sleep(random.uniform(1, 1.5))
+                        if not ((reuse_current_tab or attempt) and current_tab_reusable()):
+                            # 새 탭은 Selenium 으로 직접 연다. 예전처럼 window.open 을 쓰면 팝업 차단으로 안 열리고,
+                            # window_handles[-1] 이 결제 창일 수 있어 그 창에서 다음 예약을 진행해 결제 화면이 사라졌다.
+                            driver.switch_to.new_window('tab')
+                        driver.get(url)
+                        wait_page_loaded()
 
                     result = do_reservation(skip_slots)
                 except SlotTaken as e:
@@ -762,6 +808,10 @@ def run_reservations():
                 except PaymentNotReached as e:
                     # 혹시 실제로는 결제 화면이 떠 있을 수 있으니 이 탭은 닫거나 재사용하지 않고 남겨둔다
                     keep_tab = True
+                    try:
+                        PROTECTED_HANDLES.update(driver.window_handles)  # 결제 창이 늦게 떴을 수 있으니 지금 열린 탭은 모두 보호
+                    except Exception:
+                        protect_current_tab()
                     print(f"{date} 코트 {court} {e} - 다음 코트 시도")
                 except Exception as e:
                     if not is_driver_alive() and reconnects < 3:
